@@ -143,6 +143,10 @@
       <symbol id="px-check" viewBox="0 0 16 16" shape-rendering="crispEdges">
         <path fill="currentColor" d="M12 3h2v2h-2V3zm-2 2h2v2h-2V5zM8 7h2v2H8V7zM6 9h2v2H6V9zM4 11h2v2H4v-2zM2 9h2v2H2V9z"/>
       </symbol>
+      <!-- Batch / Stacked Frames -->
+      <symbol id="px-batch" viewBox="0 0 16 16" shape-rendering="crispEdges">
+        <path fill="currentColor" d="M2 2h9v9H2V2zm2 2v5h5V4H4zm9 1h1v9H5v-1h8V5zm-2 2h1v6H6v-1h5V7z"/>
+      </symbol>
     </defs>
   </svg>
 
@@ -199,6 +203,12 @@
       <div class="top-group">
         <button class="tb-btn icon-only" id="btnFocusMode" title="Modo Foco: maximizar imagem (F)">
           <svg class="px-ico" width="15" height="15"><use href="#px-focus"/></svg>
+        </button>
+
+        <button class="tb-btn" id="btnBatch" title="Edição em Lote: aplicar efeitos e exportar várias fotos (B)">
+          <svg class="px-ico" width="14" height="14"><use href="#px-batch"/></svg>
+          <span>Lote</span>
+          <span class="badge-count" id="batchCountBadge" hidden>0</span>
         </button>
 
         <button class="tb-btn" id="btnRecipe" title="Ver receita completa de ajustes">
@@ -342,7 +352,8 @@
   </div>
 
   <!-- Hidden Inputs & Video Element -->
-  <input type="file" id="fileInput" accept="image/*,video/*,.avi,.AVI,.mp4,.mov,.webm" hidden>
+  <input type="file" id="fileInput" accept="image/*,video/*,.avi,.AVI,.mp4,.mov,.webm" multiple hidden>
+  <input type="file" id="batchFileInput" accept="image/*" multiple hidden>
   <input type="file" id="recipeFileInput" accept=".json,.txt" hidden>
   <video id="nativeVideo" playsinline muted loop hidden></video>
 
@@ -437,6 +448,83 @@
       <div class="modal-foot">
         <button class="btn-outline" data-close="savePresetModal">Cancelar</button>
         <button class="btn-primary" id="btnConfirmSavePreset">Salvar Preset</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== BATCH EDIT & EXPORT MODAL ==================== -->
+  <div class="modal-backdrop" id="batchModal" hidden>
+    <div class="modal-card modal-card-wide">
+      <div class="modal-head">
+        <span class="modal-title" style="display:inline-flex;align-items:center;gap:7px;">
+          <svg class="px-ico" width="15" height="15" style="color:var(--accent)"><use href="#px-batch"/></svg>
+          <span>Edição em Lote</span>
+        </span>
+        <button class="tb-btn icon-only" data-close="batchModal" aria-label="Fechar"><svg class="px-ico" width="13" height="13"><use href="#px-close"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="batch-toolbar">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button class="btn-outline" id="btnBatchAdd" style="height:28px;font-size:11.5px;">
+              <svg class="px-ico" width="12" height="12"><use href="#px-plus"/></svg>
+              <span>Adicionar Fotos</span>
+            </button>
+            <button class="mini-chip" id="btnBatchSelectAll" style="height:28px;padding:0 10px;">Selecionar Todas</button>
+          </div>
+          <span class="batch-meta" id="batchSelectionMeta">0 selecionadas</span>
+        </div>
+
+        <div class="batch-grid" id="batchGrid"></div>
+
+        <div class="batch-section-box">
+          <div class="batch-sec-head">
+            <span class="panel-label">Sincronizar da Foto Atual</span>
+            <span class="batch-hint" id="batchSourceHint">Aplica os ajustes da foto aberta nas selecionadas</span>
+          </div>
+          <div class="chips-wrap" id="batchScopeChips"></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
+            <button class="btn-primary" id="btnBatchSync" style="height:30px;font-size:11.5px;">
+              <svg class="px-ico" width="13" height="13"><use href="#px-check"/></svg>
+              <span>Aplicar nas Selecionadas</span>
+            </button>
+            <button class="btn-outline" id="btnBatchResetSel" style="height:30px;font-size:11.5px;">
+              <svg class="px-ico" width="12" height="12"><use href="#px-reset"/></svg>
+              <span>Restaurar Selecionadas</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="batch-section-box">
+          <div class="batch-sec-head">
+            <span class="panel-label">Exportação em Lote (100% Original)</span>
+          </div>
+          <div class="chips-wrap" id="batchFmtChips">
+            <button class="mini-chip active" data-bfmt="png" style="height:27px;padding:0 10px;">PNG (Sem Perdas)</button>
+            <button class="mini-chip" data-bfmt="jpeg" style="height:27px;padding:0 10px;">JPEG Editorial</button>
+            <button class="mini-chip" data-bfmt="webp" style="height:27px;padding:0 10px;">WebP Moderno</button>
+          </div>
+          <div class="export-quality-box" id="batchQualityWrap" hidden style="padding:8px 10px;">
+            <div class="ctrl-top">
+              <span class="ctrl-name">Qualidade da Compressão</span>
+              <span class="ctrl-val" id="batchQualityVal">96%</span>
+            </div>
+            <input type="range" class="pro-range" id="batchQualityRange" min="60" max="100" step="1" value="96">
+          </div>
+          <div id="batchProgressWrap" hidden>
+            <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-2);margin-bottom:5px;">
+              <span id="batchProgressLabel">Processando lote na GPU...</span>
+              <span id="batchProgressPct" style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;">0%</span>
+            </div>
+            <div class="progress-bar"><div class="progress-fill" id="batchProgressFill"></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-outline" id="btnBatchClose" data-close="batchModal">Fechar</button>
+        <button class="btn-primary" id="btnBatchExport">
+          <svg class="px-ico" width="14" height="14"><use href="#px-export"/></svg>
+          <span id="btnBatchExportLabel">Exportar Lote (.zip)</span>
+        </button>
       </div>
     </div>
   </div>

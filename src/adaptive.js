@@ -578,7 +578,15 @@
     openBtn.className = 'm-icon-btn';
     openBtn.innerHTML = `${LOGO_SVG}<span>Abrir</span>`;
     openBtn.onclick = () => App.openMedia();
-    leftPill.appendChild(openBtn);
+    const sessCount = App.getSessionItems().length;
+    const batchBtn = document.createElement('button');
+    batchBtn.className = 'm-icon-btn' + (sessCount > 1 ? ' active' : ' icon-only');
+    batchBtn.setAttribute('aria-label', 'Edição em Lote');
+    batchBtn.innerHTML = sessCount > 1
+      ? `${pxIco('px-batch', 13)}<span style="font-family:var(--font-mono);font-size:10.5px;font-variant-numeric:tabular-nums;">${sessCount}</span>`
+      : pxIco('px-batch', 14);
+    batchBtn.onclick = () => { App.haptic('light'); App.openBatch(); };
+    leftPill.append(openBtn, batchBtn);
 
     const rightPill = document.createElement('div');
     rightPill.className = 'm-pill px-glass';
@@ -781,7 +789,9 @@
     const btnSide = mkQuickChip('Lado a Lado', view.mode === 'side', () => { App.setViewMode(view.mode === 'side' ? 'single' : 'side'); renderAdaptiveUI(); }, 'px-side');
     const btnAuto = mkQuickChip('Auto Luz', false, () => App.autoTone(), 'px-light');
     const btnRemix = mkQuickChip('Remix', false, () => { App.haptic('medium'); App.proceduralRemix('studio'); }, 'px-shuffle');
-    midG.append(btnSplit, btnSide, btnAuto, btnRemix);
+    const sessN = App.getSessionItems().length;
+    const btnBatch = mkQuickChip(sessN > 1 ? `Lote (${sessN})` : 'Lote', sessN > 1, () => { App.haptic('light'); App.openBatch(); }, 'px-batch');
+    midG.append(btnSplit, btnSide, btnAuto, btnRemix, btnBatch);
 
     const rightG = document.createElement('div');
     rightG.className = 'ip-topbar-group';

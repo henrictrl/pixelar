@@ -398,6 +398,11 @@ input[type="text"], input[type="search"] { user-select: text; }
 }
 .strip-item:hover { opacity: 0.96; }
 .strip-item.active { opacity: 1; border-color: var(--accent); }
+.strip-item.has-edits::after {
+  content: ""; position: absolute; top: 4px; right: 4px;
+  width: 6px; height: 6px; border-radius: 99px;
+  background: var(--accent); box-shadow: 0 0 0 1.5px rgba(9, 9, 11, 0.85);
+}
 .strip-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .strip-item .strip-cap {
   position: absolute; bottom: 0; left: 0; right: 0; padding: 1px 3px;
@@ -700,6 +705,53 @@ input[type="range"].pro-range:active::-webkit-slider-thumb { transform: scale(1.
    ========================================================================== */
 .modal-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(5, 5, 7, 0.78); backdrop-filter: blur(6px); display: grid; place-items: center; padding: 16px; }
 .modal-card { width: min(470px, 100%); max-height: 86vh; background: var(--bg-panel); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 24px 80px rgba(0, 0, 0, 0.75); display: flex; flex-direction: column; overflow: hidden; }
+.modal-card-wide { width: min(640px, 100%); max-height: 90dvh; }
+
+/* Batch Editing & Export Modal */
+.batch-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.batch-meta { font-family: var(--font-mono); font-size: 11px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.batch-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px;
+  max-height: 228px; overflow-y: auto; padding: 2px;
+}
+.batch-card {
+  position: relative; display: flex; flex-direction: column;
+  background: var(--bg-card); border: 1.5px solid var(--border);
+  border-radius: 8px; overflow: hidden; text-align: left;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.batch-card:hover { border-color: var(--border-strong); }
+.batch-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.batch-thumb-wrap { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #0b0b0f; overflow: hidden; }
+.batch-thumb-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.batch-check {
+  position: absolute; top: 5px; left: 5px; width: 20px; height: 20px; border-radius: 6px;
+  background: rgba(11, 11, 15, 0.78); border: 1.5px solid rgba(255, 255, 255, 0.35);
+  color: transparent; display: grid; place-items: center;
+}
+.batch-card.selected .batch-check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.batch-del {
+  position: absolute; top: 5px; right: 5px; width: 20px; height: 20px; border-radius: 6px;
+  background: rgba(11, 11, 15, 0.78); color: var(--text-2); display: grid; place-items: center;
+}
+.batch-del:hover { background: #dc2626; color: #fff; }
+.batch-tags { position: absolute; bottom: 4px; left: 4px; display: flex; gap: 3px; }
+.batch-tag {
+  padding: 1px 5px; border-radius: 3px; font-family: var(--font-mono); font-size: 8.5px; font-weight: 700;
+  background: rgba(9, 9, 11, 0.85); color: var(--text-1); border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.batch-tag.cur { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.batch-tag.ed { color: var(--accent); border-color: var(--accent-mid); }
+.batch-cap {
+  padding: 5px 6px; font-size: 10.5px; font-weight: 500; color: var(--text-1);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.batch-section-box {
+  padding: 11px 12px; border-radius: 8px; background: #15151b; border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 9px;
+}
+.batch-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.batch-hint { font-size: 10.5px; color: var(--text-3); }
 .modal-head { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
 .modal-title { font-size: 14px; font-weight: 600; }
 .modal-body { padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }

@@ -508,9 +508,39 @@
   };
 
   // =========================================================================
-  // MEDIA LOADING (IMAGES, MP4/MOV/WEBM & SONY CYBER-SHOT AVI)
+  // MEDIA LOADING, PER-PHOTO STATE MEMORY & MULTI-FILE BATCH IMPORT
   // =========================================================================
   let userUploadedItems = [];
+  const photoStates = new Map();
+  const batchSelected = new Set();
+  let uploadSeq = 0;
+
+  function saveCurrentPhotoState() {
+    if (media.kind === 'image' && media.id) {
+      photoStates.set(media.id, window.deepClone(st));
+    }
+  }
+
+  function hasPhotoEdits(id) {
+    const s = (media.kind === 'image' && id === media.id) ? st : photoStates.get(id);
+    if (!s || !window.summarizeRecipe) return false;
+    return window.summarizeRecipe(s).length > 0;
+  }
+
+  function updateBatchBadge() {
+    const all = [...userUploadedItems, ...(window.STUDY_SAMPLES || [])];
+    const badge = $('batchCountBadge');
+    if (badge) {
+      badge.textContent = all.length;
+      badge.hidden = all.length <= 1;
+    }
+    const strip = $('stripItems');
+    if (strip) {
+      strip.querySelectorAll('.strip-item').forEach((el) => {
+        el.classList.toggle('has-edits', hasPhotoEdits(el.dataset.id));
+      });
+    }
+  }
 
   function clearPrevMedia() {
     stopPlayback();
@@ -532,17 +562,33 @@
   }
 
   function loadPhotoSrc(src, name, id) {
+    if (media.kind === 'image' && media.id && media.id !== id) {
+      saveCurrentPhotoState();
+    }
     clearPrevMedia();
     $('videoBar').hidden = true;
     const img = new Image();
     if (/^https?:\/\//i.test(src)) img.crossOrigin = 'anonymous';
     img.onload = () => {
+      const targetId = id || ('photo_' + Date.now());
+      const switchedPhoto = media.id && media.id !== targetId;
       media.kind = 'image';
       media.img = img;
       media.w = img.naturalWidth;
       media.h = img.naturalHeight;
       media.name = name || 'Foto';
-      media.id = id || ('photo_' + Date.now());
+      media.id = targetId;
+
+      if (photoStates.has(targetId)) {
+        st = window.deepClone(photoStates.get(targetId));
+      } else if (switchedPhoto) {
+        st = window.freshState();
+      }
+      photoStates.set(targetId, window.deepClone(st));
+      hist.stack = [JSON.stringify(st)];
+      hist.i = 0;
+      updateHistoryButtons();
+
       updatePhotoMeta();
       window.StudioGPU.invalidate();
       lastAspect = 0;
@@ -551,6 +597,7 @@
       syncAllUI();
       resetLazyThumbs();
       highlightFilmstrip(media.id);
+      updateBatchBadge();
       if (window.__PX_ADAPTIVE && window.__PX_ADAPTIVE.onMediaChange) window.__PX_ADAPTIVE.onMediaChange();
     };
     img.src = src;
@@ -623,6 +670,71 @@
     v.load();
   }
 
+  function readImageFileAsItem(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Falha ao ler ' + file.name));
+      reader.onload = () => {
+        const dataUrl = reader.result;
+        const id = 'user_' + Date.now() + '_' + (++uploadSeq);
+        const title = (file.name || 'Foto').replace(/\.[^.]+$/, '');
+        // Build lightweight thumbnail (240px) so large batches stay fast & lean on iPhone Safari
+        const img = new Image();
+        img.onload = () => {
+          let thumb = dataUrl;
+          try {
+            const sc = Math.min(1, 240 / Math.max(1, img.naturalWidth, img.naturalHeight));
+            const tc = document.createElement('canvas');
+            tc.width = Math.max(1, Math.round(img.naturalWidth * sc));
+            tc.height = Math.max(1, Math.round(img.naturalHeight * sc));
+            tc.getContext('2d').drawImage(img, 0, 0, tc.width, tc.height);
+            thumb = tc.toDataURL('image/jpeg', 0.80);
+          } catch {}
+          resolve({ id, title, src: dataUrl, thumb, isUser: true });
+        };
+        img.onerror = () => resolve({ id, title, src: dataUrl, thumb: dataUrl, isUser: true });
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function loadFiles(fileList, opts = {}) {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    if (files.length === 1 && !opts.fromBatch) {
+      loadFile(files[0]);
+      return;
+    }
+    const imgFiles = files.filter(f => f.type.startsWith('image/'));
+    if (!imgFiles.length) {
+      if (files.length === 1) loadFile(files[0]);
+      else toast('Selecione fotos (JPG, PNG ou WebP) para edição em lote');
+      return;
+    }
+    toast(`Carregando ${imgFiles.length} foto${imgFiles.length > 1 ? 's' : ''}...`);
+    const added = [];
+    for (const f of imgFiles) {
+      try {
+        const item = await readImageFileAsItem(f);
+        userUploadedItems.unshift(item);
+        batchSelected.add(item.id);
+        added.push(item);
+      } catch {}
+    }
+    if (!added.length) return;
+    buildFilmstrip();
+    updateBatchBadge();
+    if (opts.fromBatch) {
+      renderBatchModal();
+      toast(`${added.length} foto${added.length > 1 ? 's adicionadas' : ' adicionada'} ao lote`);
+    } else {
+      const first = added[0];
+      loadPhotoSrc(first.src, first.title, first.id);
+      toast(`${added.length} fotos carregadas! Clique em Lote para sincronizar ou exportar todas.`);
+    }
+  }
+
   function loadFile(file) {
     if (!file) return;
     const lower = (file.name || '').toLowerCase();
@@ -635,19 +747,17 @@
       return;
     }
     if (file.type.startsWith('image/')) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const id = 'user_' + Date.now();
-        const item = { id, title: file.name.replace(/\.[^.]+$/, ''), src: reader.result, thumb: reader.result };
+      readImageFileAsItem(file).then((item) => {
         userUploadedItems.unshift(item);
+        batchSelected.add(item.id);
         buildFilmstrip();
+        updateBatchBadge();
         loadPhotoSrc(item.src, item.title, item.id);
         toast('Foto carregada: ' + item.title);
-      };
-      reader.readAsDataURL(file);
+      }).catch(() => toast('Erro ao carregar foto'));
       return;
     }
-    toast('Envie uma foto (JPG/PNG/WebP) ou vídeo (MP4/MOV/WebM/AVI)');
+    toast('Envie fotos (JPG/PNG/WebP) ou vídeo (MP4/MOV/WebM/AVI)');
   }
 
   function buildFilmstrip() {
@@ -656,13 +766,14 @@
     const all = [...userUploadedItems, ...(window.STUDY_SAMPLES || [])];
     all.forEach((item) => {
       const btn = document.createElement('button');
-      btn.className = 'strip-item' + (media.id === item.id ? ' active' : '');
+      btn.className = 'strip-item' + (media.id === item.id ? ' active' : '') + (hasPhotoEdits(item.id) ? ' has-edits' : '');
       btn.dataset.id = item.id;
       btn.title = item.title + (item.tag ? ' — ' + item.tag : '');
       btn.innerHTML = `<img src="${item.thumb}" alt="${item.title}"><span class="strip-cap">${item.title}</span>`;
       btn.onclick = () => loadPhotoSrc(item.src, item.title, item.id);
       mount.appendChild(btn);
     });
+    updateBatchBadge();
   }
 
   function highlightFilmstrip(id) {
@@ -2209,6 +2320,8 @@
     const badge = $('recipeBadge');
     badge.textContent = items.length;
     badge.hidden = items.length === 0;
+    saveCurrentPhotoState();
+    updateBatchBadge();
   }
 
   function syncAllUI() {
@@ -2375,7 +2488,7 @@
   viewport.addEventListener('drop', (e) => {
     e.preventDefault();
     viewport.classList.remove('drag-over');
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+    if (e.dataTransfer.files && e.dataTransfer.files.length) loadFiles(e.dataTransfer.files);
   });
   window.addEventListener('paste', (e) => {
     const items = e.clipboardData && e.clipboardData.items;
@@ -2388,7 +2501,7 @@
   // TOPBAR & MODALS WIRING
   // =========================================================================
   $('btnUpload').onclick = $('btnStripUpload').onclick = () => $('fileInput').click();
-  $('fileInput').onchange = (e) => { if (e.target.files[0]) loadFile(e.target.files[0]); e.target.value = ''; };
+  $('fileInput').onchange = (e) => { if (e.target.files && e.target.files.length) loadFiles(e.target.files); e.target.value = ''; };
   $('btnUndo').onclick = undo;
   $('btnRedo').onclick = redo;
   $('btnAutoTone').onclick = runAutoTone;
@@ -2718,6 +2831,431 @@
     }, mime, q);
   };
 
+  // =========================================================================
+  // BATCH EDITING (SYNC) & BATCH EXPORT (PURE-JS PKZIP ARCHIVER)
+  // =========================================================================
+  const BATCH_SCOPES = [
+    { key: 'preset', label: 'Filme & Intensidade', def: true },
+    { key: 'light',  label: 'Luz, Curva & Presença', def: true },
+    { key: 'color',  label: 'Cor, HSL & Grading', def: true },
+    { key: 'optics', label: 'Química & Óptica', def: true },
+    { key: 'lab',    label: 'Lab Criativo', def: true },
+    { key: 'crop',   label: 'Geometria & Lente', def: false },
+  ];
+  const batchScopes = new Set(BATCH_SCOPES.filter(x => x.def).map(x => x.key));
+  let batchFmt = 'png';
+  let batchQuality = 96;
+  let batchBusy = false;
+
+  function getSessionPhotos() {
+    return [...userUploadedItems, ...(window.STUDY_SAMPLES || [])];
+  }
+
+  function applyScopesFromSource(srcState, targetState, scopes) {
+    const out = window.deepClone(targetState || window.freshState());
+    if (scopes.has('preset')) out.preset = window.deepClone(srcState.preset);
+    if (scopes.has('light')) {
+      out.light = window.deepClone(srcState.light);
+      out.curve = window.deepClone(srcState.curve);
+      out.presence = window.deepClone(srcState.presence);
+    }
+    if (scopes.has('color')) {
+      out.color = window.deepClone(srcState.color);
+      out.hsl = window.deepClone(srcState.hsl);
+      out.grade = window.deepClone(srcState.grade);
+    }
+    if (scopes.has('optics')) {
+      out.film = window.deepClone(srcState.film);
+      out.optics = window.deepClone(srcState.optics);
+    }
+    if (scopes.has('lab')) out.lab = window.deepClone(srcState.lab);
+    if (scopes.has('crop')) out.crop = window.deepClone(srcState.crop);
+    return out;
+  }
+
+  // Pure-JS spec-compliant PKZIP (STORE method + CRC32 + UTF-8 filenames)
+  function buildZipBlob(entries) {
+    const enc = new TextEncoder();
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    // Valid DOS date/time from current clock
+    const now = new Date();
+    const dosTime = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31);
+    const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31);
+
+    for (const entry of entries) {
+      const nameB = enc.encode(entry.name);
+      const dataB = entry.bytes;
+      const crc = crc32(dataB);
+
+      const lh = new Uint8Array(30 + nameB.length);
+      const lv = new DataView(lh.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 0x0800, true); // UTF-8
+      lv.setUint16(8, 0, true);      // STORE
+      lv.setUint16(10, dosTime, true);
+      lv.setUint16(12, dosDate, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, dataB.length, true);
+      lv.setUint32(22, dataB.length, true);
+      lv.setUint16(26, nameB.length, true);
+      lv.setUint16(28, 0, true);
+      lh.set(nameB, 30);
+
+      const ch = new Uint8Array(46 + nameB.length);
+      const cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, dosTime, true);
+      cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, dataB.length, true);
+      cv.setUint32(24, dataB.length, true);
+      cv.setUint16(28, nameB.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      ch.set(nameB, 46);
+
+      localParts.push(lh, dataB);
+      centralParts.push(ch);
+      offset += lh.length + dataB.length;
+    }
+
+    const cdSize = centralParts.reduce((s, p) => s + p.length, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+
+    return new Blob([...localParts, ...centralParts, eocd], { type: 'application/zip' });
+  }
+
+  function loadImageAsync(src) {
+    return new Promise((resolve, reject) => {
+      const im = new Image();
+      if (/^https?:\/\//i.test(src)) im.crossOrigin = 'anonymous';
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error('Falha ao decodificar imagem'));
+      im.src = src;
+    });
+  }
+
+  function canvasToBlobAsync(cv, mime, q) {
+    return new Promise((resolve) => cv.toBlob((b) => resolve(b), mime, q));
+  }
+
+  function renderBatchModal() {
+    const all = getSessionPhotos();
+    const validIds = new Set(all.map(x => x.id));
+    for (const id of [...batchSelected]) if (!validIds.has(id)) batchSelected.delete(id);
+    if (batchSelected.size === 0 && all.length) {
+      all.forEach(x => batchSelected.add(x.id));
+    }
+
+    const meta = $('batchSelectionMeta');
+    if (meta) meta.textContent = `${batchSelected.size} de ${all.length} selecionada${batchSelected.size === 1 ? '' : 's'}`;
+
+    const allSel = all.length > 0 && batchSelected.size === all.length;
+    const selAllBtn = $('btnBatchSelectAll');
+    if (selAllBtn) selAllBtn.textContent = allSel ? 'Desmarcar Todas' : 'Selecionar Todas';
+
+    const expLbl = $('btnBatchExportLabel');
+    if (expLbl) {
+      const n = batchSelected.size;
+      expLbl.textContent = n <= 1 ? 'Exportar Foto' : `Exportar ${n} Fotos (.zip)`;
+    }
+    if ($('btnBatchExport')) $('btnBatchExport').disabled = batchBusy || batchSelected.size === 0;
+    if ($('btnBatchSync')) $('btnBatchSync').disabled = batchBusy || batchSelected.size === 0 || batchScopes.size === 0;
+    if ($('btnBatchResetSel')) $('btnBatchResetSel').disabled = batchBusy || batchSelected.size === 0;
+
+    const hint = $('batchSourceHint');
+    if (hint) {
+      const cnt = window.summarizeRecipe(st).length;
+      hint.textContent = cnt > 0
+        ? `Origem: ${media.name || 'Foto atual'} (${cnt} ajuste${cnt > 1 ? 's' : ''})`
+        : `Origem: ${media.name || 'Foto atual'} (sem ajustes ainda)`;
+    }
+
+    // Photo Checklist Grid
+    const grid = $('batchGrid');
+    if (grid) {
+      grid.innerHTML = '';
+      all.forEach((item) => {
+        const isSel = batchSelected.has(item.id);
+        const isCur = media.kind === 'image' && media.id === item.id;
+        const isEd = hasPhotoEdits(item.id);
+
+        const card = document.createElement('div');
+        card.className = 'batch-card' + (isSel ? ' selected' : '');
+        card.style.cursor = 'pointer';
+        card.onclick = () => {
+          if (batchBusy) return;
+          if (batchSelected.has(item.id)) batchSelected.delete(item.id);
+          else batchSelected.add(item.id);
+          renderBatchModal();
+        };
+
+        const tw = document.createElement('div');
+        tw.className = 'batch-thumb-wrap';
+        tw.innerHTML = `<img src="${item.thumb}" alt="${item.title}">`;
+
+        const chk = document.createElement('span');
+        chk.className = 'batch-check';
+        chk.innerHTML = pxIco('px-check', 11);
+        tw.appendChild(chk);
+
+        if (item.isUser) {
+          const del = document.createElement('button');
+          del.className = 'batch-del';
+          del.title = 'Remover foto da sessão';
+          del.innerHTML = pxIco('px-close', 10);
+          del.onclick = (e) => {
+            e.stopPropagation();
+            if (batchBusy) return;
+            userUploadedItems = userUploadedItems.filter(x => x.id !== item.id);
+            photoStates.delete(item.id);
+            batchSelected.delete(item.id);
+            buildFilmstrip();
+            if (media.id === item.id) {
+              const rem = getSessionPhotos();
+              if (rem.length) loadPhotoSrc(rem[0].src, rem[0].title, rem[0].id);
+            }
+            renderBatchModal();
+          };
+          tw.appendChild(del);
+        }
+
+        const tags = document.createElement('div');
+        tags.className = 'batch-tags';
+        if (isCur) tags.innerHTML += `<span class="batch-tag cur">ATUAL</span>`;
+        if (isEd) tags.innerHTML += `<span class="batch-tag ed">EDITADA</span>`;
+        tw.appendChild(tags);
+
+        const cap = document.createElement('div');
+        cap.className = 'batch-cap';
+        cap.textContent = item.title;
+        cap.title = 'Clique duplo para abrir esta foto no palco';
+        cap.ondblclick = (e) => {
+          e.stopPropagation();
+          loadPhotoSrc(item.src, item.title, item.id);
+          $('batchModal').hidden = true;
+        };
+
+        card.append(tw, cap);
+        grid.appendChild(card);
+      });
+    }
+
+    // Scope Chips
+    const scWrap = $('batchScopeChips');
+    if (scWrap) {
+      scWrap.innerHTML = '';
+      BATCH_SCOPES.forEach((sc) => {
+        const b = document.createElement('button');
+        b.className = 'mini-chip' + (batchScopes.has(sc.key) ? ' active' : '');
+        b.style.height = '26px';
+        b.style.padding = '0 9px';
+        b.innerHTML = `${batchScopes.has(sc.key) ? pxIco('px-check', 10) : ''}<span>${sc.label}</span>`;
+        b.onclick = () => {
+          if (batchScopes.has(sc.key)) batchScopes.delete(sc.key);
+          else batchScopes.add(sc.key);
+          renderBatchModal();
+        };
+        scWrap.appendChild(b);
+      });
+    }
+
+    // Format Chips & Quality
+    document.querySelectorAll('#batchFmtChips [data-bfmt]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.bfmt === batchFmt);
+    });
+    if ($('batchQualityWrap')) $('batchQualityWrap').hidden = !(batchFmt === 'jpeg' || batchFmt === 'webp');
+  }
+
+  function openBatchModal() {
+    saveCurrentPhotoState();
+    if ($('batchProgressWrap')) $('batchProgressWrap').hidden = true;
+    const all = getSessionPhotos();
+    if (batchSelected.size === 0) all.forEach(x => batchSelected.add(x.id));
+    renderBatchModal();
+    $('batchModal').hidden = false;
+  }
+
+  function syncEditsToSelected(silent = false) {
+    saveCurrentPhotoState();
+    const srcState = window.deepClone(st);
+    const targets = getSessionPhotos().filter(x => batchSelected.has(x.id));
+    if (!targets.length) return 0;
+    targets.forEach((item) => {
+      const prev = photoStates.get(item.id) || window.freshState();
+      const merged = applyScopesFromSource(srcState, prev, batchScopes);
+      photoStates.set(item.id, merged);
+    });
+    updateBatchBadge();
+    renderBatchModal();
+    if (!silent) toast(`Edições sincronizadas em ${targets.length} foto${targets.length > 1 ? 's' : ''}!`);
+    return targets.length;
+  }
+
+  async function runBatchExport() {
+    if (batchBusy) return;
+    saveCurrentPhotoState();
+    const targets = getSessionPhotos().filter(x => batchSelected.has(x.id));
+    if (!targets.length) return;
+
+    // Smart convenience: if active photo has edits and NONE of the other selected photos have edits yet,
+    // automatically synchronize the checked edit groups so the user never accidentally exports raw unedited photos!
+    const curHasEdits = window.summarizeRecipe(st).length > 0;
+    const others = targets.filter(x => x.id !== media.id);
+    if (curHasEdits && others.length > 0 && others.every(x => !hasPhotoEdits(x.id)) && batchScopes.size > 0) {
+      syncEditsToSelected(true);
+    }
+
+    batchBusy = true;
+    renderBatchModal();
+    const pWrap = $('batchProgressWrap');
+    const pFill = $('batchProgressFill');
+    const pPct = $('batchProgressPct');
+    const pLbl = $('batchProgressLabel');
+    if (pWrap) pWrap.hidden = false;
+
+    const mime = batchFmt === 'jpeg' ? 'image/jpeg' : (batchFmt === 'webp' ? 'image/webp' : 'image/png');
+    const ext = batchFmt === 'jpeg' ? 'jpg' : (batchFmt === 'webp' ? 'webp' : 'png');
+    const q = Math.max(0.6, Math.min(1, (batchQuality || 96) / 100));
+
+    const entries = [];
+    const usedNames = new Map();
+    const refMaxOut = Math.max(1, outCanvas.width || 1200, outCanvas.height || 900);
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const item = targets[i];
+        const pct = Math.round((i / targets.length) * 100);
+        if (pFill) pFill.style.width = pct + '%';
+        if (pPct) pPct.textContent = pct + '%';
+        if (pLbl) pLbl.textContent = `Renderizando foto ${i + 1} de ${targets.length}: ${item.title}`;
+        await new Promise(r => setTimeout(r, 14));
+
+        const im = await loadImageAsync(item.src);
+        const itemState = photoStates.get(item.id) || window.freshState();
+        const expCanvas = document.createElement('canvas');
+        const maxDim = Math.max(im.naturalWidth, im.naturalHeight);
+        const grainUnit = Math.max(1, maxDim / refMaxOut);
+
+        window.StudioGPU.renderToCanvas(im, item.id + '_bexp_' + i, itemState, expCanvas, {
+          maxDim,
+          pool: 'main',
+          grainUnit,
+          isExport: true,
+        });
+
+        let blob = await canvasToBlobAsync(expCanvas, mime, q);
+        expCanvas.width = 0;
+        expCanvas.height = 0;
+        if (!blob) continue;
+
+        if (batchFmt === 'png') {
+          blob = await injectPngTextChunk(blob, 'PIXELAR_STUDIO_META', JSON.stringify(itemState));
+        }
+
+        const baseSlug = (item.title || 'foto').replace(/[^a-z0-9_-]/gi, '_').toLowerCase() || 'foto';
+        const lookSlug = itemState.preset && itemState.preset.id !== 'none' ? '_' + itemState.preset.id : '';
+        const stem = `${baseSlug}${lookSlug}`;
+        const seen = (usedNames.get(stem) || 0) + 1;
+        usedNames.set(stem, seen);
+        const finalName = seen > 1 ? `${stem}_${seen}.${ext}` : `${stem}.${ext}`;
+
+        entries.push({
+          name: finalName,
+          blob,
+          bytes: new Uint8Array(await blob.arrayBuffer()),
+        });
+      }
+
+      if (pFill) pFill.style.width = '100%';
+      if (pPct) pPct.textContent = '100%';
+      if (pLbl) pLbl.textContent = entries.length > 1 ? 'Empacotando arquivo .zip...' : 'Concluindo exportação...';
+      await new Promise(r => setTimeout(r, 20));
+
+      if (entries.length === 1) {
+        triggerDownload(entries[0].blob, entries[0].name);
+        toast(`Foto exportada: ${entries[0].name}`);
+      } else if (entries.length > 1) {
+        const zipBlob = buildZipBlob(entries);
+        triggerDownload(zipBlob, `pixelar_lote_${entries.length}_fotos.zip`);
+        toast(`Lote exportado: ${entries.length} fotos em .zip!`);
+      }
+      $('batchModal').hidden = true;
+    } catch (e) {
+      toast('Erro ao exportar lote: ' + (e.message || e));
+    } finally {
+      batchBusy = false;
+      if (pWrap) pWrap.hidden = true;
+      window.StudioGPU.invalidate();
+      renderNow();
+      renderBatchModal();
+    }
+  }
+
+  if ($('btnBatch')) $('btnBatch').onclick = openBatchModal;
+  if ($('btnBatchAdd')) $('btnBatchAdd').onclick = () => $('batchFileInput').click();
+  if ($('batchFileInput')) {
+    $('batchFileInput').onchange = (e) => {
+      if (e.target.files && e.target.files.length) loadFiles(e.target.files, { fromBatch: true });
+      e.target.value = '';
+    };
+  }
+  if ($('btnBatchSelectAll')) {
+    $('btnBatchSelectAll').onclick = () => {
+      const all = getSessionPhotos();
+      if (batchSelected.size === all.length) batchSelected.clear();
+      else all.forEach(x => batchSelected.add(x.id));
+      renderBatchModal();
+    };
+  }
+  if ($('btnBatchSync')) $('btnBatchSync').onclick = () => syncEditsToSelected(false);
+  if ($('btnBatchResetSel')) {
+    $('btnBatchResetSel').onclick = () => {
+      const targets = getSessionPhotos().filter(x => batchSelected.has(x.id));
+      targets.forEach((item) => {
+        photoStates.set(item.id, window.freshState());
+        if (media.kind === 'image' && media.id === item.id) {
+          st = window.freshState();
+        }
+      });
+      window.StudioGPU.invalidate();
+      commit(true); syncAllUI(); requestRender();
+      renderBatchModal();
+      toast(`${targets.length} foto${targets.length > 1 ? 's restauradas' : ' restaurada'} ao original`);
+    };
+  }
+  document.querySelectorAll('#batchFmtChips [data-bfmt]').forEach((b) => {
+    b.onclick = () => { batchFmt = b.dataset.bfmt; renderBatchModal(); };
+  });
+  if ($('batchQualityRange')) {
+    $('batchQualityRange').oninput = (e) => {
+      batchQuality = parseInt(e.target.value, 10) || 96;
+      if ($('batchQualityVal')) $('batchQualityVal').textContent = batchQuality + '%';
+    };
+  }
+  if ($('btnBatchExport')) $('btnBatchExport').onclick = runBatchExport;
+
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
@@ -2734,6 +3272,7 @@
     else if (e.key.toLowerCase() === 'f') toggleFocusMode();
     else if (e.key.toLowerCase() === 'g' && $('btnToggleStrip')) $('btnToggleStrip').click();
     else if (e.key.toLowerCase() === 'r') runProceduralRemix('studio');
+    else if (e.key.toLowerCase() === 'b') openBatchModal();
     else if (e.key.toLowerCase() === 'c') {
       view.mode = view.mode === 'split' ? 'single' : 'split';
       document.querySelectorAll('.seg-btn[data-view]').forEach(x => x.classList.toggle('active', x.dataset.view === view.mode));
@@ -2748,8 +3287,10 @@
   window.PixelarApp = {
     openMedia: () => $('fileInput').click(),
     openExport: () => $('btnExport').click(),
+    openBatch: openBatchModal,
     openSavePreset: () => $('btnSavePreset').click(),
     exportRecipeJson: () => $('btnExportRecipeJson').click(),
+    buildZipBlob,
     undo,
     redo,
     autoTone: runAutoTone,
